@@ -19,12 +19,6 @@ jobs:
           - os: windows-latest
             name: fossibot-desktop-windows-x64
             bin: fossibot-desktop.exe
-          - os: macos-latest
-            name: fossibot-desktop-macos-arm64
-            bin: fossibot-desktop
-          - os: ubuntu-latest
-            name: fossibot-desktop-linux-x64
-            bin: fossibot-desktop
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
