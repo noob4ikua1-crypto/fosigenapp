@@ -41,6 +41,7 @@ Notes:
 1. **Close the BrightEMS app on your phone, or turn off the phone's Bluetooth.** The station accepts only one Bluetooth connection at a time.
 2. On the first start, the device screen opens and scans. Click the entry marked ★ (usually named `FOSSIBOT…` or `POWER…`).
 3. The app remembers the station and reconnects automatically. Use **Devices…** to switch.
+4. To tell similar devices apart, click ✏ next to any device in a scan list (power station or generator) and give it your own name. The name is tied to the device's Bluetooth address (MAC), so it stays put across scans and restarts. Clear the field to go back to the original name.
 
 Options:
 - `fossibot-desktop --demo` runs with a simulated station and generator, so you can try the interface without hardware.
@@ -59,7 +60,7 @@ macOS: the first time, allow Bluetooth access for Terminal (or whichever app lau
 | `src/gen_ui.rs` | Generator tab and setup screen. |
 | `src/main.rs` | The window (`egui`/`eframe`): battery ring, power readings, switches, sliders and device picker. |
 
-The station ID and generator settings are saved to your config folder (`%APPDATA%\fossibot-desktop\config.json` on Windows, `~/.config/fossibot-desktop/` on Linux, `~/Library/Application Support/fossibot-desktop/` on macOS).
+The station ID, generator settings and your custom device names are saved to your config folder (`%APPDATA%\fossibot-desktop\config.json` on Windows, `~/.config/fossibot-desktop/` on Linux, `~/Library/Application Support/fossibot-desktop/` on macOS).
 
 ## Credits
 - Power station protocol: [ESP-FBot](https://github.com/ylianst/esp-fbot) (MIT).
