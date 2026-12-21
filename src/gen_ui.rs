@@ -360,17 +360,8 @@ impl App {
                 }
                 for f in self.gen_found.clone() {
                     let selected = self.cfg.gen_id.as_deref() == Some(&f.id);
-                    let text = format!(
-                        "{} {}    {}    {}",
-                        if f.likely { "★" } else { "  " },
-                        f.name,
-                        f.id,
-                        f.rssi.map(|r| format!("{r} dBm")).unwrap_or_default()
-                    );
-                    let b = egui::Button::new(RichText::new(text).size(15.0).color(if f.likely { TEXT } else { MUTED }))
-                        .fill(if selected { BLUE.gamma_multiply(0.45) } else { CARD_HI })
-                        .min_size(Vec2::new(ui.available_width(), 36.0));
-                    if ui.add(b).clicked() {
+                    let fill = if selected { BLUE.gamma_multiply(0.45) } else { CARD_HI };
+                    if self.device_row(ui, &f, fill, 36.0, "Click to select") {
                         self.cfg.gen_id = Some(f.id.clone());
                         self.cfg.gen_name = Some(f.name.clone());
                     }
@@ -388,10 +379,11 @@ impl App {
                 .fill(if ready { GREEN } else { CARD_HI })
                 .min_size(Vec2::new(120.0, 34.0));
                 if ui.add_enabled(ready, btn).clicked() {
-                    self.gen_label = self.cfg.gen_name.clone().unwrap_or_default();
+                    self.gen_label = self.gen_display_label();
                     self.gen_connect();
                 }
-                if let Some(n) = &self.cfg.gen_name {
+                if self.cfg.gen_id.is_some() {
+                    let n = self.gen_display_label();
                     ui.label(RichText::new(format!("Selected: {n}")).color(MUTED));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

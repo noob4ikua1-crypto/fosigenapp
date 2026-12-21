@@ -12,7 +12,7 @@ mod gen_ui;
 mod protocol;
 mod tuya;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::mpsc as std_mpsc;
 use std::time::{Duration, Instant};
@@ -50,9 +50,34 @@ struct Config {
     gen_uuid: String,
     gen_device_id: String,
     gen_allow_remote_start: bool,
+    /// Custom names chosen by the user, keyed by the device's Bluetooth address
+    /// (a per-machine UUID on macOS).
+    aliases: BTreeMap<String, String>,
+}
+
+fn alias_key(id: &str) -> String {
+    id.trim().to_uppercase()
 }
 
 impl Config {
+    pub(crate) fn alias(&self, id: &str) -> Option<&str> {
+        self.aliases.get(&alias_key(id)).map(String::as_str)
+    }
+
+    /// The name to show for a device: the user's custom name, else the advertised one.
+    pub(crate) fn display_name(&self, id: &str, name: &str) -> String {
+        self.alias(id).unwrap_or(name).to_string()
+    }
+
+    fn set_alias(&mut self, id: &str, alias: &str) {
+        let alias = alias.trim();
+        if alias.is_empty() {
+            self.aliases.remove(&alias_key(id));
+        } else {
+            self.aliases.insert(alias_key(id), alias.to_string());
+        }
+    }
+
     fn gen_ready(&self) -> bool {
         self.gen_id.is_some()
             && !self.gen_local_key.is_empty()
@@ -135,6 +160,8 @@ struct App {
     gen_label: String,
     gen_show_key: bool,
     gen_confirm_start: bool,
+    /// Rename dialog: (device id, advertised name, text being edited).
+    renaming: Option<(String, String, String)>,
 }
 
 impl App {
@@ -174,13 +201,14 @@ impl App {
             gen_label: String::new(),
             gen_show_key: false,
             gen_confirm_start: false,
+            renaming: None,
             cfg,
         };
         if demo {
             app.gen_label = "Demo MXR4000GT".into();
             let _ = app.tx.send(Command::GenDemo);
         } else if app.cfg.gen_ready() {
-            app.gen_label = app.cfg.gen_name.clone().unwrap_or_default();
+            app.gen_label = app.gen_display_label();
             app.gen_connect();
             app.view = View::Dashboard;
         }
@@ -196,12 +224,26 @@ impl App {
         app
     }
 
-    fn connect(&mut self, id: String, name: String) {
-        self.device_label = if name.is_empty() {
-            id.clone()
+    fn station_label(&self, id: &str, name: &str) -> String {
+        let shown = self.cfg.display_name(id, name);
+        if shown.is_empty() {
+            id.to_string()
         } else {
-            format!("{name}  ·  {id}")
-        };
+            format!("{shown}  ·  {id}")
+        }
+    }
+
+    pub(crate) fn gen_display_label(&self) -> String {
+        match &self.cfg.gen_id {
+            Some(id) => self
+                .cfg
+                .display_name(id, self.cfg.gen_name.as_deref().unwrap_or_default()),
+            None => self.cfg.gen_name.clone().unwrap_or_default(),
+        }
+    }
+
+    fn connect(&mut self, id: String, name: String) {
+        self.device_label = self.station_label(&id, &name);
         self.status = None;
         self.settings = None;
         self.cfg.id = Some(id.clone());
@@ -329,6 +371,8 @@ impl eframe::App for App {
                     View::GenSetup => self.gen_setup(ui),
                 }
             });
+
+        self.rename_window(&ctx);
 
         if let Some(err) = self.error.clone() {
             egui::Window::new("Problem")
@@ -657,22 +701,8 @@ impl App {
             }
             let mut chosen = None;
             egui::ScrollArea::vertical().show(ui, |ui| {
-                for f in &self.found {
-                    let text = format!(
-                        "{} {}    {}    {}",
-                        if f.likely { "★" } else { "  " },
-                        f.name,
-                        f.id,
-                        f.rssi.map(|r| format!("{r} dBm")).unwrap_or_default()
-                    );
-                    let b = egui::Button::new(RichText::new(text).size(15.0).color(if f.likely {
-                        TEXT
-                    } else {
-                        MUTED
-                    }))
-                    .fill(CARD_HI)
-                    .min_size(Vec2::new(ui.available_width(), 38.0));
-                    if ui.add(b).on_hover_text("Click to connect").clicked() {
+                for f in self.found.clone() {
+                    if self.device_row(ui, &f, CARD_HI, 38.0, "Click to connect") {
                         chosen = Some((f.id.clone(), f.name.clone()));
                     }
                 }
@@ -695,6 +725,114 @@ impl App {
                 self.connect(id, name);
             }
         });
+    }
+}
+
+// --------------------------------------------------------------------------- renaming
+impl App {
+    /// One row of a scan list: a wide button to pick the device and a small
+    /// rename button beside it. Returns true when the row itself was clicked.
+    pub(crate) fn device_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        f: &Found,
+        fill: Color32,
+        height: f32,
+        hover: &str,
+    ) -> bool {
+        let name = match self.cfg.alias(&f.id) {
+            Some(a) => format!("{a}  ({})", f.name),
+            None => f.name.clone(),
+        };
+        let text = format!(
+            "{} {}    {}    {}",
+            if f.likely { "★" } else { "  " },
+            name,
+            f.id,
+            f.rssi.map(|r| format!("{r} dBm")).unwrap_or_default()
+        );
+        let color = if f.likely { TEXT } else { MUTED };
+        ui.horizontal(|ui| {
+            let edit_w = 40.0;
+            let w = (ui.available_width() - edit_w - ui.spacing().item_spacing.x).max(100.0);
+            let b = egui::Button::new(RichText::new(text).size(15.0).color(color))
+                .fill(fill)
+                .min_size(Vec2::new(w, height));
+            let clicked = ui.add(b).on_hover_text(hover).clicked();
+            let r = egui::Button::new(RichText::new("✏").size(15.0))
+                .fill(CARD_HI)
+                .min_size(Vec2::new(edit_w, height));
+            if ui.add(r).on_hover_text("Rename this device").clicked() {
+                let current = self.cfg.alias(&f.id).unwrap_or_default().to_string();
+                self.renaming = Some((f.id.clone(), f.name.clone(), current));
+            }
+            clicked
+        })
+        .inner
+    }
+
+    fn rename_window(&mut self, ctx: &egui::Context) {
+        let Some((id, original, mut text)) = self.renaming.take() else {
+            return;
+        };
+        let mut done = None;
+        egui::Window::new("Rename device")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_max_width(360.0);
+                ui.label(
+                    RichText::new(format!("{original}  ·  {id}"))
+                        .size(13.0)
+                        .color(MUTED),
+                );
+                ui.add_space(6.0);
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut text)
+                        .hint_text(original.as_str())
+                        .desired_width(320.0),
+                );
+                resp.request_focus();
+                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                ui.label(
+                    RichText::new("The name is saved for this device's address. Leave it empty to use the original name.")
+                        .size(12.0)
+                        .color(MUTED),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if enter
+                        || ui
+                            .add(
+                                egui::Button::new(RichText::new("Save").strong().color(Color32::BLACK))
+                                    .fill(GREEN),
+                            )
+                            .clicked()
+                    {
+                        done = Some(Some(text.clone()));
+                    }
+                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        done = Some(None);
+                    }
+                });
+            });
+        match done {
+            None => self.renaming = Some((id, original, text)),
+            Some(None) => {}
+            Some(Some(alias)) => {
+                self.cfg.set_alias(&id, &alias);
+                save_config(&self.cfg);
+                // Refresh labels of devices already in use
+                if self.cfg.id.as_deref() == Some(id.as_str()) {
+                    let name = self.cfg.name.clone().unwrap_or_default();
+                    self.device_label = self.station_label(&id, &name);
+                }
+                if self.cfg.gen_id.as_deref() == Some(id.as_str()) {
+                    self.gen_label = self.gen_display_label();
+                }
+            }
+        }
     }
 }
 
