@@ -10,6 +10,7 @@ mod demo;
 mod gen_ble;
 mod gen_ui;
 mod protocol;
+mod theme;
 mod tuya;
 
 use std::collections::{BTreeMap, HashMap};
@@ -17,26 +18,18 @@ use std::path::PathBuf;
 use std::sync::mpsc as std_mpsc;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Pos2, RichText, Sense, Stroke, Vec2,
-};
+use eframe::egui::{self, Vec2};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedSender;
 
 use ble::{Command, Event, Found, Target};
 use protocol::{self as p, Settings, Status, LIGHT_MODES};
+use theme::{
+    card, card_title, dialog, dot, dot_legend, figure, level_ring, limit_slider, list_row, medium,
+    primary_button, reading, switch_row, text, AMBER, BG, BODY, GAP, GREEN, META, MUTED,
+    PAGE_MARGIN, RED, SECONDARY, TEXT, TITLE,
+};
 use tuya::GenStatus;
-
-const BG: Color32 = Color32::from_rgb(0x14, 0x16, 0x1a);
-const CARD: Color32 = Color32::from_rgb(0x1e, 0x21, 0x27);
-const CARD_HI: Color32 = Color32::from_rgb(0x2c, 0x30, 0x38);
-const TEXT: Color32 = Color32::from_rgb(0xe8, 0xea, 0xed);
-const MUTED: Color32 = Color32::from_rgb(0x8a, 0x91, 0x9c);
-const GREEN: Color32 = Color32::from_rgb(0x3d, 0xdc, 0x84);
-const AMBER: Color32 = Color32::from_rgb(0xf5, 0xb9, 0x42);
-const RED: Color32 = Color32::from_rgb(0xff, 0x5c, 0x5c);
-const BLUE: Color32 = Color32::from_rgb(0x4d, 0xa3, 0xff);
-const GAP: f32 = 14.0;
 
 // --------------------------------------------------------------------------- config
 #[derive(Default, Serialize, Deserialize)]
@@ -166,12 +159,7 @@ struct App {
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, demo: bool) -> Self {
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = BG;
-        visuals.widgets.inactive.weak_bg_fill = CARD_HI;
-        visuals.widgets.inactive.bg_fill = CARD_HI;
-        visuals.selection.bg_fill = BLUE;
-        cc.egui_ctx.set_visuals(visuals);
+        theme::install(&cc.egui_ctx);
 
         let (etx, erx) = std_mpsc::channel();
         let ctx = cc.egui_ctx.clone();
@@ -359,7 +347,7 @@ impl eframe::App for App {
 
         egui::Frame::default()
             .fill(BG)
-            .inner_margin(18)
+            .inner_margin(PAGE_MARGIN)
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 self.header(ui);
@@ -375,16 +363,21 @@ impl eframe::App for App {
         self.rename_window(&ctx);
 
         if let Some(err) = self.error.clone() {
-            egui::Window::new("Problem")
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(&ctx, |ui| {
-                    ui.label(err);
-                    if ui.button("OK").clicked() {
-                        self.error = None;
-                    }
-                });
+            dialog(&ctx, "Problem", |ui| {
+                ui.label(err);
+                ui.add_space(16.0);
+                if ui.button("OK").clicked() {
+                    self.error = None;
+                }
+            });
+        }
+        // A mouse click should not leave the keyboard focus ring behind
+        if ctx.input(|i| i.pointer.any_click()) && !ctx.egui_wants_keyboard_input() {
+            ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
         }
         // Keep "pending" switches animating back if the station never confirms
         if !self.pending.is_empty() {
@@ -397,27 +390,15 @@ impl eframe::App for App {
 impl App {
     fn header(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("⚡ Fossibot Desktop")
-                    .size(22.0)
-                    .strong()
-                    .color(TEXT),
-            );
-            ui.add_space(18.0);
+            ui.label(medium("Fossibot Desktop", TITLE, TEXT));
+            ui.add_space(16.0);
             let gen_tab = self.view.is_generator();
             for (name, is_gen) in [("Power station", false), ("Generator", true)] {
                 let selected = gen_tab == is_gen;
-                let text =
-                    RichText::new(name)
-                        .size(15.0)
-                        .color(if selected { TEXT } else { MUTED });
-                let b = egui::Button::new(text)
-                    .fill(if selected {
-                        CARD_HI
-                    } else {
-                        Color32::TRANSPARENT
-                    })
-                    .min_size(Vec2::new(120.0, 30.0));
+                let b = egui::Button::new(text(name, BODY, if selected { TEXT } else { MUTED }))
+                    .selected(false)
+                    .frame_when_inactive(selected)
+                    .min_size(Vec2::new(120.0, 32.0));
                 if ui.add(b).clicked() && !selected {
                     self.view = match (is_gen, self.cfg.gen_ready() || self.gen_status.is_some()) {
                         (false, _) => View::Dashboard,
@@ -435,8 +416,7 @@ impl App {
                     View::Dashboard => ("Devices…", Some(self.conn_state.clone())),
                     View::GenDashboard => ("Setup…", Some(self.gen_state.clone())),
                 };
-                let btn = egui::Button::new(RichText::new(label).size(14.0))
-                    .min_size(Vec2::new(90.0, 30.0));
+                let btn = egui::Button::new(label).min_size(Vec2::new(88.0, 32.0));
                 if ui.add(btn).clicked() {
                     match self.view {
                         View::Devices => self.view = View::Dashboard,
@@ -446,7 +426,7 @@ impl App {
                     }
                 }
                 if let Some(s) = state {
-                    ui.add_space(12.0);
+                    ui.add_space(8.0);
                     let color = match s.as_str() {
                         "Connected" => GREEN,
                         "Connecting" | "Reconnecting" | "Logging in" => AMBER,
@@ -459,17 +439,17 @@ impl App {
                     } else {
                         short
                     };
-                    ui.label(RichText::new(format!("● {short}")).size(13.0).color(color))
-                        .on_hover_text(s);
+                    ui.label(text(short, BODY, SECONDARY)).on_hover_text(s);
+                    dot(ui, color);
                 }
             });
         });
     }
 
     fn dashboard(&mut self, ui: &mut egui::Ui) {
-        let avail = ui.available_size().max(Vec2::new(820.0, 560.0));
+        let avail = ui.available_size().max(Vec2::new(812.0, 552.0));
         let col_w = (avail.x - 2.0 * GAP) / 3.0;
-        let top_h = ((avail.y - GAP) * 0.36).max(190.0);
+        let top_h = ((avail.y - GAP) * 0.36).max(200.0);
         let row_h = avail.y - GAP - top_h;
 
         ui.horizontal_top(|ui| {
@@ -489,7 +469,7 @@ impl App {
     }
 
     fn battery_card(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Battery").size(15.0).color(MUTED));
+        card_title(ui, "Battery");
         let (pct, sub, time) = match &self.status {
             Some(s) => {
                 let net = s.input_w as i32 - s.output_w as i32;
@@ -510,69 +490,48 @@ impl App {
             }
             None => (None, "", String::new()),
         };
-        ui.add_space(12.0);
-        ui.vertical_centered(|ui| {
-            let size = ui.available_width().min(240.0);
-            battery_ring(ui, size, pct, sub);
-            ui.add_space(10.0);
-            ui.label(RichText::new(time).size(16.0).color(TEXT));
-            if let Some(s) = &self.status {
-                for (i, v) in [(1, s.extra1_percent), (2, s.extra2_percent)] {
-                    if let Some(v) = v {
-                        ui.label(
-                            RichText::new(format!("Extra battery {i}: {v:.0}%"))
-                                .size(13.0)
-                                .color(MUTED),
-                        );
-                    }
-                }
+        let extras: Vec<(i32, f32)> = self
+            .status
+            .iter()
+            .flat_map(|s| [(1, s.extra1_percent), (2, s.extra2_percent)])
+            .filter_map(|(i, v)| Some((i, v?)))
+            .collect();
+        level_column(ui, &self.device_label, |ui, size| {
+            level_ring(ui, size, pct, sub);
+            ui.add_space(12.0);
+            ui.label(text(time, TITLE, TEXT));
+            for (i, v) in extras {
+                ui.add_space(4.0);
+                ui.label(text(format!("Extra battery {i}: {v:.0}%"), BODY, SECONDARY));
             }
-        });
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-            ui.label(RichText::new(&self.device_label).size(12.0).color(MUTED));
         });
     }
 
     fn power_card(&mut self, ui: &mut egui::Ui) {
-        let s = self.status.clone().unwrap_or_default();
         let have = self.status.is_some();
+        let s = self.status.clone().unwrap_or_default();
+        let watts = |w: String| if have { format!("{w} W") } else { "—".into() };
+        ui.spacing_mut().item_spacing.x = 40.0;
         ui.columns_const(|[left, right]| {
-            left.label(RichText::new("Input").size(15.0).color(MUTED));
-            left.label(
-                RichText::new(if have {
-                    format!("{} W", s.input_w)
-                } else {
-                    "— W".into()
-                })
-                .size(44.0)
-                .strong()
-                .color(BLUE),
-            );
-            let mut d = format!("AC in: {} W\nSolar/DC in: {} W", s.ac_input_w, s.dc_input_w);
-            if s.charge_level_w > 0 {
-                d += &format!("\nAC charge level: {} W", s.charge_level_w);
-            }
-            left.label(RichText::new(d).size(13.0).color(MUTED));
+            left.spacing_mut().item_spacing.x = 8.0;
+            right.spacing_mut().item_spacing.x = 8.0;
 
-            right.label(RichText::new("Output").size(15.0).color(MUTED));
-            right.label(
-                RichText::new(if have {
-                    format!("{} W", s.output_w)
-                } else {
-                    "— W".into()
-                })
-                .size(44.0)
-                .strong()
-                .color(AMBER),
-            );
-            let ac = if s.ac_on {
-                format!(
-                    "AC out: {:.0} V / {:.0} Hz",
-                    s.ac_out_voltage, s.ac_out_freq
-                )
+            figure(left, "Input", watts(s.input_w.to_string()));
+            reading(left, "AC", watts(s.ac_input_w.to_string()));
+            reading(left, "Solar/DC", watts(s.dc_input_w.to_string()));
+            if s.charge_level_w > 0 {
+                reading(left, "AC charge level", watts(s.charge_level_w.to_string()));
+            }
+
+            figure(right, "Output", watts(s.output_w.to_string()));
+            let ac = if !have {
+                "—".into()
+            } else if s.ac_on {
+                format!("{:.0} V, {:.0} Hz", s.ac_out_voltage, s.ac_out_freq)
             } else {
-                "AC out: off".into()
+                "Off".into()
             };
+            reading(right, "AC", ac);
             let ports: Vec<String> = s
                 .usb_ports_w
                 .iter()
@@ -584,17 +543,12 @@ impl App {
             } else {
                 ports.join(", ")
             };
-            right.label(
-                RichText::new(format!("{ac}\nUSB: {usb}"))
-                    .size(13.0)
-                    .color(MUTED),
-            );
+            reading(right, "USB", usb);
         });
     }
 
     fn outputs_card(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Outputs").size(15.0).color(MUTED));
-        ui.add_space(6.0);
+        card_title(ui, "Outputs");
         let s = self.status.clone().unwrap_or_default();
         for (name, reg, actual) in [
             ("AC", p::REG_AC, s.ac_on),
@@ -603,18 +557,18 @@ impl App {
             ("Light", p::REG_LIGHT, s.light_on),
         ] {
             let (on, pending) = self.switch_state(reg, actual);
-            if switch_row(ui, name, 17.0, on, pending) {
+            if switch_row(ui, name, on, pending) {
                 self.write(reg, if on { 0 } else { 1 });
             }
         }
-        ui.add_space(2.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Light mode").size(13.0).color(MUTED));
+            ui.set_min_height(40.0);
+            ui.label(text("Light mode", BODY, TEXT));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let mut mode = self.settings.as_ref().map(|s| s.light_mode).unwrap_or(0);
                 let before = mode;
                 egui::ComboBox::from_id_salt("light_mode")
-                    .width(110.0)
+                    .width(112.0)
                     .selected_text(LIGHT_MODES[mode])
                     .show_ui(ui, |ui| {
                         for (i, m) in LIGHT_MODES.iter().enumerate() {
@@ -632,30 +586,22 @@ impl App {
     }
 
     fn settings_card(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Settings").size(15.0).color(MUTED));
-        ui.add_space(6.0);
+        card_title(ui, "Settings");
         let st = self.settings.clone().unwrap_or_default();
         for (name, reg, actual) in [
             ("AC silent charging", p::REG_AC_SILENT, st.ac_silent),
             ("Key sound", p::REG_KEY_SOUND, st.key_sound),
         ] {
             let (on, pending) = self.switch_state(reg, actual);
-            if switch_row(ui, name, 15.0, on, pending) {
+            if switch_row(ui, name, on, pending) {
                 self.write(reg, if on { 0 } else { 1 });
             }
         }
-        ui.add_space(8.0);
-        let w = ui.available_width().max(100.0);
-        if let Some(v) = limit_slider(ui, "Charge limit", &mut self.charge_limit, 10.0..=100.0, w) {
+        if let Some(v) = limit_slider(ui, "Charge limit", &mut self.charge_limit, 10.0..=100.0) {
             self.write(p::REG_CHARGE_LIMIT, (v * 10.0) as u16);
         }
-        if let Some(v) = limit_slider(
-            ui,
-            "Discharge limit",
-            &mut self.discharge_limit,
-            0.0..=50.0,
-            w,
-        ) {
+        if let Some(v) = limit_slider(ui, "Discharge limit", &mut self.discharge_limit, 0.0..=50.0)
+        {
             self.write(p::REG_DISCHARGE_LIMIT, (v * 10.0) as u16);
         }
     }
@@ -663,29 +609,18 @@ impl App {
     fn devices(&mut self, ui: &mut egui::Ui) {
         let size = ui.available_size();
         card(ui, size, |ui| {
-            ui.label(
-                RichText::new("Find your power station")
-                    .size(18.0)
-                    .strong()
-                    .color(TEXT),
-            );
-            ui.label(
-                RichText::new("Turn on Bluetooth and close the BrightEMS app on your phone: the station accepts only one Bluetooth connection at a time.")
-                    .size(13.0)
-                    .color(MUTED),
-            );
-            ui.add_space(10.0);
+            ui.label(medium("Find your power station", TITLE, TEXT));
+            ui.add_space(4.0);
+            ui.label("Turn on Bluetooth and close the BrightEMS app on your phone: the station accepts only one Bluetooth connection at a time.");
+            ui.add_space(16.0);
             ui.horizontal(|ui| {
                 let scan = ui.add_enabled(
                     !self.scanning,
-                    egui::Button::new(
-                        RichText::new(if self.scanning {
-                            "Scanning…"
-                        } else {
-                            "Scan again"
-                        })
-                        .size(14.0),
-                    ),
+                    egui::Button::new(if self.scanning {
+                        "Scanning…"
+                    } else {
+                        "Scan again"
+                    }),
                 );
                 if scan.clicked() {
                     self.open_devices();
@@ -695,23 +630,19 @@ impl App {
                     ui.spinner();
                 }
             });
-            ui.add_space(10.0);
+            ui.add_space(16.0);
             if !self.scanning && self.found.is_empty() {
-                ui.label(RichText::new("Nothing found yet. Move closer to the station, or tick \"Show all devices\" and scan again.").color(MUTED));
+                ui.label("Nothing found yet. Move closer to the station, or tick \"Show all devices\" and scan again.");
             }
             let mut chosen = None;
             egui::ScrollArea::vertical().show(ui, |ui| {
                 for f in self.found.clone() {
-                    if self.device_row(ui, &f, CARD_HI, 38.0, "Click to connect") {
+                    if self.device_row(ui, &f, false, "Click to connect") {
                         chosen = Some((f.id.clone(), f.name.clone()));
                     }
                 }
                 if !self.found.is_empty() {
-                    ui.label(
-                        RichText::new("★ = looks like a BrightEMS station")
-                            .size(12.0)
-                            .color(MUTED),
-                    );
+                    dot_legend(ui, "Looks like a BrightEMS station");
                 }
             });
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
@@ -736,89 +667,66 @@ impl App {
         &mut self,
         ui: &mut egui::Ui,
         f: &Found,
-        fill: Color32,
-        height: f32,
+        selected: bool,
         hover: &str,
     ) -> bool {
         let name = match self.cfg.alias(&f.id) {
-            Some(a) => format!("{a}  ({})", f.name),
+            Some(a) => format!("{a} ({})", f.name),
             None => f.name.clone(),
         };
-        let text = format!(
-            "{} {}    {}    {}",
-            if f.likely { "★" } else { "  " },
-            name,
-            f.id,
-            f.rssi.map(|r| format!("{r} dBm")).unwrap_or_default()
-        );
-        let color = if f.likely { TEXT } else { MUTED };
-        ui.horizontal(|ui| {
-            let edit_w = 40.0;
-            let w = (ui.available_width() - edit_w - ui.spacing().item_spacing.x).max(100.0);
-            let b = egui::Button::new(RichText::new(text).size(15.0).color(color))
-                .fill(fill)
-                .min_size(Vec2::new(w, height));
-            let clicked = ui.add(b).on_hover_text(hover).clicked();
-            let r = egui::Button::new(RichText::new("✏").size(15.0))
-                .fill(CARD_HI)
-                .min_size(Vec2::new(edit_w, height));
-            if ui.add(r).on_hover_text("Rename this device").clicked() {
-                let current = self.cfg.alias(&f.id).unwrap_or_default().to_string();
-                self.renaming = Some((f.id.clone(), f.name.clone(), current));
-            }
-            clicked
-        })
-        .inner
+        let signal = f.rssi.map(|r| format!("{r} dBm")).unwrap_or_default();
+        let clicked = ui
+            .horizontal(|ui| {
+                let rename_w = 80.0;
+                let w = (ui.available_width() - rename_w - ui.spacing().item_spacing.x).max(100.0);
+                let clicked = list_row(ui, w, &name, &f.id, &signal, f.likely, selected)
+                    .on_hover_text(hover)
+                    .clicked();
+                let rename = egui::Button::new("Rename").min_size(Vec2::new(rename_w, 40.0));
+                if ui.add(rename).clicked() {
+                    let current = self.cfg.alias(&f.id).unwrap_or_default().to_string();
+                    self.renaming = Some((f.id.clone(), f.name.clone(), current));
+                }
+                clicked
+            })
+            .inner;
+        ui.add_space(8.0);
+        clicked
     }
 
     fn rename_window(&mut self, ctx: &egui::Context) {
-        let Some((id, original, mut text)) = self.renaming.take() else {
+        let Some((id, original, mut text_value)) = self.renaming.take() else {
             return;
         };
         let mut done = None;
-        egui::Window::new("Rename device")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.set_max_width(360.0);
-                ui.label(
-                    RichText::new(format!("{original}  ·  {id}"))
-                        .size(13.0)
-                        .color(MUTED),
-                );
-                ui.add_space(6.0);
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut text)
-                        .hint_text(original.as_str())
-                        .desired_width(320.0),
-                );
-                resp.request_focus();
-                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                ui.label(
-                    RichText::new("The name is saved for this device's address. Leave it empty to use the original name.")
-                        .size(12.0)
-                        .color(MUTED),
-                );
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if enter
-                        || ui
-                            .add(
-                                egui::Button::new(RichText::new("Save").strong().color(Color32::BLACK))
-                                    .fill(GREEN),
-                            )
-                            .clicked()
-                    {
-                        done = Some(Some(text.clone()));
-                    }
-                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        done = Some(None);
-                    }
-                });
+        dialog(ctx, "Rename device", |ui| {
+            ui.label(text(format!("{original}  ·  {id}"), BODY, MUTED));
+            ui.add_space(16.0);
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut text_value)
+                    .hint_text(original.as_str())
+                    .desired_width(f32::INFINITY),
+            );
+            resp.request_focus();
+            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.add_space(8.0);
+            ui.label(text(
+                "The name is saved for this device's address. Leave it empty to use the original name.",
+                META,
+                MUTED,
+            ));
+            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                if enter || primary_button(ui, "Save", Vec2::new(80.0, 32.0), true).clicked() {
+                    done = Some(Some(text_value.clone()));
+                }
+                if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    done = Some(None);
+                }
             });
+        });
         match done {
-            None => self.renaming = Some((id, original, text)),
+            None => self.renaming = Some((id, original, text_value)),
             Some(None) => {}
             Some(Some(alias)) => {
                 self.cfg.set_alias(&id, &alias);
@@ -836,124 +744,16 @@ impl App {
     }
 }
 
-// --------------------------------------------------------------------------- widgets
-fn card(ui: &mut egui::Ui, size: Vec2, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::default()
-        .fill(CARD)
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(18)
-        .show(ui, |ui| {
-            let inner = (size - Vec2::splat(36.0)).max(Vec2::splat(40.0));
-            ui.set_min_size(inner);
-            ui.set_max_size(inner);
-            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.set_min_size(inner);
-                add(ui);
-            });
-        });
-}
-
-fn battery_ring(ui: &mut egui::Ui, size: f32, pct: Option<f32>, sub: &str) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    let painter = ui.painter_at(rect.expand(2.0));
-    let c = rect.center();
-    let w = size * 0.07;
-    let r = size / 2.0 - w;
-    painter.circle_stroke(c, r, Stroke::new(w, CARD_HI));
-    if let Some(pct) = pct {
-        let color = if pct > 50.0 {
-            GREEN
-        } else if pct > 20.0 {
-            AMBER
-        } else {
-            RED
-        };
-        let frac = (pct / 100.0).clamp(0.0, 1.0);
-        let n = (120.0 * frac).ceil().max(2.0) as usize;
-        let pts: Vec<Pos2> = (0..=n)
-            .map(|i| {
-                let a = -std::f32::consts::FRAC_PI_2
-                    + std::f32::consts::TAU * frac * i as f32 / n as f32;
-                c + r * Vec2::angled(a)
-            })
-            .collect();
-        painter.add(egui::Shape::line(pts, Stroke::new(w, color)));
-    }
-    let txt = pct
-        .map(|p| format!("{p:.0}%"))
-        .unwrap_or_else(|| "--%".into());
-    painter.text(
-        c - Vec2::new(0.0, size * 0.05),
-        Align2::CENTER_CENTER,
-        txt,
-        FontId::proportional(size * 0.2),
-        TEXT,
-    );
-    painter.text(
-        c + Vec2::new(0.0, size * 0.14),
-        Align2::CENTER_CENTER,
-        sub,
-        FontId::proportional(14.0),
-        MUTED,
-    );
-}
-
-/// iOS-style switch. Returns true when clicked.
-fn toggle(ui: &mut egui::Ui, on: bool, pending: bool) -> bool {
-    let size = Vec2::new(50.0, 28.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let t = ui.ctx().animate_bool(resp.id, on);
-    let fill = if pending {
-        AMBER
-    } else {
-        Color32::from_rgb(0x3a, 0x3f, 0x48).lerp_to_gamma(GREEN, t)
-    };
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(14), fill);
-    let x = egui::lerp(rect.left() + 14.0..=rect.right() - 14.0, t);
-    painter.circle_filled(Pos2::new(x, rect.center().y), 11.0, Color32::WHITE);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
-}
-
-fn switch_row(ui: &mut egui::Ui, name: &str, size: f32, on: bool, pending: bool) -> bool {
-    ui.horizontal(|ui| {
-        ui.set_min_height(32.0);
-        ui.label(RichText::new(name).size(size).color(TEXT));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            toggle(ui, on, pending)
-        })
-        .inner
-    })
-    .inner
-}
-
-/// Returns Some(value) when the user lets go of the slider.
-fn limit_slider(
-    ui: &mut egui::Ui,
-    name: &str,
-    value: &mut f32,
-    range: std::ops::RangeInclusive<f32>,
-    width: f32,
-) -> Option<f32> {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(name).size(15.0).color(TEXT));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(
-                RichText::new(format!("{:.0}%", value))
-                    .size(14.0)
-                    .color(MUTED),
-            );
-        });
+/// The left column of both dashboards: a ring centered in the card, the device below.
+pub(crate) fn level_column(ui: &mut egui::Ui, device: &str, add: impl FnOnce(&mut egui::Ui, f32)) {
+    let ring = ui.available_width().min(240.0);
+    // Room for the ring, one line under it and the device name at the bottom
+    let spare = ui.available_height() - ring - 72.0;
+    ui.add_space((spare / 2.0).max(8.0));
+    ui.vertical_centered(|ui| add(ui, ring));
+    ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+        ui.label(text(device, META, MUTED));
     });
-    ui.spacing_mut().slider_width = (width - 8.0).max(60.0);
-    let r = ui.add(
-        egui::Slider::new(value, range)
-            .step_by(1.0)
-            .show_value(false),
-    );
-    ui.add_space(6.0);
-    (r.drag_stopped() || (r.changed() && !r.dragged())).then_some(value.round())
 }
 
 // --------------------------------------------------------------------------- main

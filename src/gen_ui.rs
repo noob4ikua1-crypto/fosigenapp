@@ -2,14 +2,15 @@
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align2, Color32, RichText, Vec2};
+use eframe::egui::{self, Vec2};
 
 use crate::ble::{Command, Target};
-use crate::tuya::{dp, Credentials, DpValue};
-use crate::{
-    battery_ring, card, save_config, switch_row, App, View, AMBER, BLUE, CARD_HI, GAP, GREEN,
-    MUTED, RED, TEXT,
+use crate::theme::{
+    action_button, card, card_title, dialog, dot_legend, figure, level_ring, medium,
+    primary_button, reading, switch_row, text, AMBER, BG, BODY, GAP, META, MUTED, RED, TEXT, TITLE,
 };
+use crate::tuya::{dp, Credentials, DpValue};
+use crate::{level_column, save_config, App, View};
 
 const START_WAIT: Duration = Duration::from_secs(20);
 
@@ -77,9 +78,9 @@ impl App {
     }
 
     pub(crate) fn gen_dashboard(&mut self, ui: &mut egui::Ui) {
-        let avail = ui.available_size().max(Vec2::new(820.0, 560.0));
+        let avail = ui.available_size().max(Vec2::new(812.0, 552.0));
         let col_w = (avail.x - 2.0 * GAP) / 3.0;
-        let top_h = ((avail.y - GAP) * 0.36).max(190.0);
+        let top_h = ((avail.y - GAP) * 0.36).max(200.0);
         let row_h = avail.y - GAP - top_h;
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(GAP);
@@ -102,94 +103,57 @@ impl App {
     }
 
     fn gen_fuel_card(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Fuel").size(15.0).color(MUTED));
+        card_title(ui, "Fuel");
         let s = self.gen_status.clone().unwrap_or_default();
-        ui.add_space(12.0);
-        ui.vertical_centered(|ui| {
-            let size = ui.available_width().min(240.0);
-            let state = if self.gen_status.is_some() {
-                s.state_text()
-            } else {
-                ""
-            };
-            battery_ring(ui, size, s.fuel_percent.map(|f| f as f32), state);
-            ui.add_space(10.0);
-            let (txt, color) = match s.state {
-                Some(2) => ("⚠ Protection mode", RED),
-                _ if s.running == Some(true) => ("Engine running", GREEN),
-                _ if self.gen_status.is_some() => ("Engine stopped", MUTED),
-                _ => ("", MUTED),
-            };
-            ui.label(RichText::new(txt).size(16.0).color(color));
-            if s.oil_change_due == Some(true) {
-                ui.label(RichText::new("Oil change due").size(13.0).color(AMBER));
+        let protection = s.state == Some(2);
+        // Protection mode is spelled out in red under the ring instead
+        let state = if self.gen_status.is_some() && !protection {
+            s.state_text()
+        } else {
+            ""
+        };
+        level_column(ui, &self.gen_label, |ui, size| {
+            level_ring(ui, size, s.fuel_percent.map(|f| f as f32), state);
+            ui.add_space(12.0);
+            if protection {
+                ui.label(medium("Protection mode", TITLE, RED));
             }
-        });
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-            ui.label(RichText::new(&self.gen_label).size(12.0).color(MUTED));
+            if s.oil_change_due == Some(true) {
+                ui.label(text("Oil change due", BODY, AMBER));
+            }
         });
     }
 
     fn gen_power_card(&mut self, ui: &mut egui::Ui) {
         let s = self.gen_status.clone().unwrap_or_default();
+        ui.spacing_mut().item_spacing.x = 40.0;
         ui.columns_const(|[left, right]| {
-            left.label(RichText::new("Output").size(15.0).color(MUTED));
-            left.label(
-                RichText::new(opt(s.power_w, " W"))
-                    .size(44.0)
-                    .strong()
-                    .color(AMBER),
-            );
-            left.label(
-                RichText::new(format!(
-                    "Voltage: {}\nFrequency: {}",
-                    opt(s.voltage, " V"),
-                    opt(s.frequency, " Hz")
-                ))
-                .size(13.0)
-                .color(MUTED),
-            );
-            right.label(RichText::new("This run").size(15.0).color(MUTED));
-            right.label(
-                RichText::new(fmt_hm(s.run_minutes))
-                    .size(44.0)
-                    .strong()
-                    .color(BLUE),
-            );
-            right.label(
-                RichText::new(format!("Total engine time: {}", fmt_hm(s.total_minutes)))
-                    .size(13.0)
-                    .color(MUTED),
-            );
+            left.spacing_mut().item_spacing.x = 8.0;
+            right.spacing_mut().item_spacing.x = 8.0;
+            figure(left, "Output", opt(s.power_w, " W"));
+            reading(left, "Voltage", opt(s.voltage, " V"));
+            reading(left, "Frequency", opt(s.frequency, " Hz"));
+            figure(right, "This run", fmt_hm(s.run_minutes));
+            reading(right, "Total engine time", fmt_hm(s.total_minutes));
         });
     }
 
     fn gen_control_card(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Control").size(15.0).color(MUTED));
-        ui.add_space(8.0);
+        card_title(ui, "Control");
         let s = self.gen_status.clone();
         let connected = self.gen_state == "Connected" && s.is_some();
         let running = s.as_ref().and_then(|s| s.running);
         let (shown, pending) = self.gen_switch(dp::SWITCH, running);
-        let w = ui.available_width();
-
-        let (label, fill) = match (shown, pending) {
-            (true, true) => ("Starting…", AMBER),
-            (false, true) => ("Stopping…", AMBER),
-            (true, false) => ("■  Stop generator", RED),
-            (false, false) => ("▶  Start generator", GREEN),
-        };
         let can_start = self.cfg.gen_allow_remote_start;
         let enabled = connected && !pending && (shown || can_start);
-        let btn = egui::Button::new(
-            RichText::new(label)
-                .size(17.0)
-                .strong()
-                .color(Color32::BLACK),
-        )
-        .fill(if enabled || pending { fill } else { CARD_HI })
-        .min_size(Vec2::new(w, 46.0));
-        let resp = ui.add_enabled(enabled, btn);
+        let size = Vec2::new(ui.available_width(), 44.0);
+        let resp = match (shown, pending) {
+            (true, true) => action_button(ui, "Starting…", size, false, BG, AMBER),
+            (false, true) => action_button(ui, "Stopping…", size, false, BG, AMBER),
+            (true, false) if enabled => action_button(ui, "Stop generator", size, true, RED, BG),
+            (true, false) => primary_button(ui, "Stop generator", size, false),
+            (false, false) => primary_button(ui, "Start generator", size, enabled),
+        };
         if resp.clicked() {
             if shown {
                 self.gen_set(dp::SWITCH, false);
@@ -198,21 +162,21 @@ impl App {
             }
         }
         if !shown && !can_start && connected {
-            ui.label(
-                RichText::new("Remote start is locked. Turn it on below.")
-                    .size(12.0)
-                    .color(MUTED),
-            );
+            ui.add_space(8.0);
+            ui.label(text(
+                "Remote start is locked. Turn it on below.",
+                META,
+                MUTED,
+            ));
         }
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         let (eco, eco_pending) = self.gen_switch(dp::ECO, s.as_ref().and_then(|s| s.eco));
-        if switch_row(ui, "ECO mode", 17.0, eco, eco_pending) && connected {
+        if switch_row(ui, "ECO mode", eco, eco_pending) && connected {
             self.gen_set(dp::ECO, !eco);
         }
-        ui.add_space(4.0);
         let mut allow = self.cfg.gen_allow_remote_start;
         if ui
-            .checkbox(&mut allow, RichText::new("Allow remote start").size(14.0).color(TEXT))
+            .checkbox(&mut allow, "Allow remote start")
             .on_hover_text("A running generator makes carbon monoxide. Only allow remote start if it always stands outdoors.")
             .changed()
         {
@@ -222,46 +186,29 @@ impl App {
     }
 
     fn gen_info_card(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Details").size(15.0).color(MUTED));
-        ui.add_space(8.0);
+        card_title(ui, "Details");
         let s = self.gen_status.clone().unwrap_or_default();
-        let mut rows: Vec<(&str, String)> = vec![(
-            "Status",
-            if self.gen_status.is_some() {
-                s.state_text().into()
-            } else {
-                "—".into()
-            },
-        )];
         if let Some(r) = s.rpm {
-            rows.push(("Engine speed", format!("{r} rpm")));
+            reading(ui, "Engine speed", format!("{r} rpm"));
         }
         if let Some(b) = s.battery_percent {
-            rows.push(("Starter battery", format!("{b}%")));
+            reading(ui, "Starter battery", format!("{b}%"));
         }
-        rows.push((
-            "Serial number",
-            s.serial.clone().unwrap_or_else(|| "—".into()),
-        ));
-        for (k, v) in rows {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(k).size(14.0).color(MUTED));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(v).size(14.0).color(TEXT));
-                });
-            });
-            ui.add_space(4.0);
-        }
-        ui.add_space(6.0);
+        reading(ui, "Serial number", opt(s.serial.clone(), ""));
         let faults = s.faults();
         if faults.is_empty() {
-            if self.gen_status.is_some() {
-                ui.label(RichText::new("✔ No faults").size(14.0).color(GREEN));
-            }
+            let none = if self.gen_status.is_some() {
+                "None"
+            } else {
+                "—"
+            };
+            reading(ui, "Faults", none);
         } else {
-            ui.label(RichText::new("Faults").size(14.0).color(RED));
+            ui.add_space(8.0);
+            ui.label(medium("Faults", BODY, RED));
             for f in faults {
-                ui.label(RichText::new(format!("• {f}")).size(13.0).color(RED));
+                ui.add_space(4.0);
+                ui.label(text(f, BODY, TEXT));
             }
         }
     }
@@ -270,72 +217,59 @@ impl App {
         if !self.gen_confirm_start {
             return;
         }
-        egui::Window::new("Start the generator?")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.set_max_width(360.0);
-                ui.label("Only start the generator if it is outdoors, well away from windows, doors and vents. Its exhaust contains carbon monoxide.");
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.add(egui::Button::new(RichText::new("Start").strong().color(Color32::BLACK)).fill(GREEN)).clicked() {
-                        self.gen_confirm_start = false;
-                        self.gen_set(dp::SWITCH, true);
-                    }
-                    if ui.button("Cancel").clicked() {
-                        self.gen_confirm_start = false;
-                    }
-                });
+        dialog(ctx, "Start the generator?", |ui| {
+            ui.label("Only start the generator if it is outdoors, well away from windows, doors and vents. Its exhaust contains carbon monoxide.");
+            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                if primary_button(ui, "Start", Vec2::new(80.0, 32.0), true).clicked() {
+                    self.gen_confirm_start = false;
+                    self.gen_set(dp::SWITCH, true);
+                }
+                if ui.button("Cancel").clicked() {
+                    self.gen_confirm_start = false;
+                }
             });
+        });
     }
 
     pub(crate) fn gen_setup(&mut self, ui: &mut egui::Ui) {
         let size = ui.available_size();
         card(ui, size, |ui| {
+            ui.label(medium("Connect your generator", TITLE, TEXT));
+            ui.add_space(4.0);
             ui.label(
-                RichText::new("Connect your generator")
-                    .size(18.0)
-                    .strong()
-                    .color(TEXT),
+                "The generator encrypts its Bluetooth link with a per-device key. Get the local key, UUID and Device ID \
+                 once from the Tuya developer platform (see the README), then enter them here. \
+                 Close the phone app first: the generator accepts only one Bluetooth connection.",
             );
-            ui.label(
-                RichText::new(
-                    "The generator encrypts its Bluetooth link with a per-device key. Get the local key, UUID and Device ID \
-                     once from the Tuya developer platform (see the README), then enter them here. \
-                     Close the phone app first: the generator accepts only one Bluetooth connection.",
-                )
-                .size(13.0)
-                .color(MUTED),
-            );
-            ui.add_space(12.0);
+            ui.add_space(16.0);
             egui::Grid::new("gen_creds")
                 .num_columns(2)
-                .spacing([12.0, 10.0])
+                .spacing([16.0, 8.0])
                 .show(ui, |ui| {
-                    ui.label(RichText::new("Local key").size(14.0));
+                    ui.label("Local key");
                     ui.add(
                         egui::TextEdit::singleline(&mut self.cfg.gen_local_key)
                             .password(!self.gen_show_key)
-                            .desired_width(300.0),
+                            .desired_width(320.0),
                     );
                     ui.end_row();
                     ui.label("");
                     ui.checkbox(&mut self.gen_show_key, "Show key");
                     ui.end_row();
-                    ui.label(RichText::new("UUID").size(14.0));
-                    ui.add(egui::TextEdit::singleline(&mut self.cfg.gen_uuid).desired_width(300.0));
+                    ui.label("UUID");
+                    ui.add(egui::TextEdit::singleline(&mut self.cfg.gen_uuid).desired_width(320.0));
                     ui.end_row();
-                    ui.label(RichText::new("Device ID").size(14.0));
+                    ui.label("Device ID");
                     ui.add(
                         egui::TextEdit::singleline(&mut self.cfg.gen_device_id)
-                            .desired_width(300.0),
+                            .desired_width(320.0),
                     );
                     ui.end_row();
                 });
-            ui.add_space(12.0);
+            ui.add_space(16.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Generator").size(15.0).strong());
+                ui.label(medium("Generator", BODY, TEXT));
                 let scan = ui.add_enabled(
                     !self.scanning,
                     egui::Button::new(if self.scanning {
@@ -352,39 +286,33 @@ impl App {
                     ui.spinner();
                 }
             });
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             let list_h = (ui.available_height() - 80.0).max(60.0);
             egui::ScrollArea::vertical().max_height(list_h).show(ui, |ui| {
                 if !self.scanning && self.gen_found.is_empty() {
-                    ui.label(RichText::new("Nothing found yet. Switch the generator's main switch on and scan again.").color(MUTED));
+                    ui.label("Nothing found yet. Switch the generator's main switch on and scan again.");
                 }
                 for f in self.gen_found.clone() {
                     let selected = self.cfg.gen_id.as_deref() == Some(&f.id);
-                    let fill = if selected { BLUE.gamma_multiply(0.45) } else { CARD_HI };
-                    if self.device_row(ui, &f, fill, 36.0, "Click to select") {
+                    if self.device_row(ui, &f, selected, "Click to select") {
                         self.cfg.gen_id = Some(f.id.clone());
                         self.cfg.gen_name = Some(f.name.clone());
                     }
                 }
+                if self.gen_found.iter().any(|f| f.likely) {
+                    dot_legend(ui, "Looks like a generator");
+                }
             });
-            ui.add_space(10.0);
+            ui.add_space(16.0);
             ui.horizontal(|ui| {
                 let ready = self.cfg.gen_id.is_some();
-                let btn = egui::Button::new(
-                    RichText::new("Connect")
-                        .size(15.0)
-                        .strong()
-                        .color(Color32::BLACK),
-                )
-                .fill(if ready { GREEN } else { CARD_HI })
-                .min_size(Vec2::new(120.0, 34.0));
-                if ui.add_enabled(ready, btn).clicked() {
+                if primary_button(ui, "Connect", Vec2::new(120.0, 32.0), ready).clicked() {
                     self.gen_label = self.gen_display_label();
                     self.gen_connect();
                 }
                 if self.cfg.gen_id.is_some() {
                     let n = self.gen_display_label();
-                    ui.label(RichText::new(format!("Selected: {n}")).color(MUTED));
+                    ui.label(format!("Selected: {n}"));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.link("No generator handy? Try the demo").clicked() {
