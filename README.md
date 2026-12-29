@@ -20,7 +20,7 @@ The generator encrypts its Bluetooth link (Tuya Bluetooth protocol) with a per-d
 2. Create a free account at <https://platform.tuya.com> and a **Cloud project**. Pick the data centre for your region (e.g. *Central Europe*).
 3. In the project, open **Devices → Link App Account** and scan the QR code with Smart Life.
 4. Open **Cloud → API Explorer → Device Management → Query Device Details** with the generator's Device ID. The answer contains `local_key`, `uuid` and `id`.
-5. In this app, open the **Generator** tab, enter the three values, pick the generator (★) from the list, and click **Connect**.
+5. In this app, open the **Generator** tab, enter the three values, pick the generator (marked with a green dot) from the list, and click **Connect**.
 
 Notes:
 - The local key **changes every time the generator is paired with an app**. If you re-pair it, read the new key and update it under *Setup…*.
@@ -39,9 +39,9 @@ Notes:
 
 ## Use
 1. **Close the BrightEMS app on your phone, or turn off the phone's Bluetooth.** The station accepts only one Bluetooth connection at a time.
-2. On the first start, the device screen opens and scans. Click the entry marked ★ (usually named `FOSSIBOT…` or `POWER…`).
+2. On the first start, the device screen opens and scans. Click the entry marked with a green dot (usually named `FOSSIBOT…` or `POWER…`).
 3. The app remembers the station and reconnects automatically. Use **Devices…** to switch.
-4. To tell similar devices apart, click ✏ next to any device in a scan list (power station or generator) and give it your own name. The name is tied to the device's Bluetooth address (MAC), so it stays put across scans and restarts. Clear the field to go back to the original name.
+4. To tell similar devices apart, click **Rename** next to any device in a scan list (power station or generator) and give it your own name. The name is tied to the device's Bluetooth address (MAC), so it stays put across scans and restarts. Clear the field to go back to the original name.
 
 Options:
 - `fossibot-desktop --demo` runs with a simulated station and generator, so you can try the interface without hardware.
@@ -58,11 +58,14 @@ macOS: the first time, allow Bluetooth access for Terminal (or whichever app lau
 | `src/tuya.rs` | Tuya Bluetooth protocol for the generator: AES-128-CBC encryption, login and session keys, fragmenting, datapoints. Unit-tested. |
 | `src/gen_ble.rs` | Generator session: login handshake, pairing, live datapoint reports, start/stop and ECO commands, keep-alive and auto-reconnect, plus a simulated generator. |
 | `src/gen_ui.rs` | Generator tab and setup screen. |
+| `src/theme.rs` | Colors, type sizes and the shared widgets (cards, ring, switches, buttons, list rows). |
 | `src/main.rs` | The window (`egui`/`eframe`): battery ring, power readings, switches, sliders and device picker. |
 
 The station ID, generator settings and your custom device names are saved to your config folder (`%APPDATA%\fossibot-desktop\config.json` on Windows, `~/.config/fossibot-desktop/` on Linux, `~/Library/Application Support/fossibot-desktop/` on macOS).
 
 ## Credits
+- Typeface: [IBM Plex Sans](https://github.com/IBM/plex), SIL Open Font License (`assets/fonts/OFL.txt`).
+- Interface polish follows [unslop](https://heydamir.design/unslop) by Damir Sokolovsky, CC BY 4.0.
 - Power station protocol: [ESP-FBot](https://github.com/ylianst/esp-fbot) (MIT).
 - Generator (Tuya BLE) protocol: [ha_tuya_ble](https://github.com/PlusPlus-ua/ha_tuya_ble), [ha_mxpdrodsgen_ble](https://github.com/chedim/ha_mxpdrodsgen_ble) and [MAXpeedingrods-MXR-4000GT-ESP32-MQTT](https://github.com/hanneshoerti/MAXpeedingrods-MXR-4000GT-ESP32-MQTT) (all MIT).
 
