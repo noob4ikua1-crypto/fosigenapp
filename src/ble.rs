@@ -2,6 +2,7 @@
 //! to the UI through channels, so the window never blocks on Bluetooth.
 
 use std::sync::mpsc as std_mpsc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use btleplug::api::{
@@ -13,6 +14,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout, Instant};
 
+use crate::alerts::{self, Alert, Monitor};
 use crate::gen_ble::{self, GenCommand};
 use crate::protocol::{self as p, FrameAssembler, Reply, Settings, Status};
 use crate::tuya::{self, Credentials, DpValue, GenStatus};
@@ -20,13 +22,30 @@ use crate::tuya::{self, Credentials, DpValue, GenStatus};
 /// UI → worker
 #[derive(Debug)]
 pub enum Command {
-    Scan { target: Target, show_all: bool },
-    GenConnect { id: String, creds: Credentials },
+    Scan {
+        target: Target,
+        show_all: bool,
+    },
+    GenConnect {
+        id: String,
+        creds: Credentials,
+    },
     GenDemo,
-    GenSet { dp: u8, value: DpValue },
-    Connect { id: String, name: String },
+    GenSet {
+        dp: u8,
+        value: DpValue,
+    },
+    Connect {
+        id: String,
+        name: String,
+    },
     Demo,
-    Write { reg: u16, value: u16 },
+    /// Send a test notification with the current alert settings.
+    TestAlert,
+    Write {
+        reg: u16,
+        value: u16,
+    },
 }
 
 /// Which kind of device a scan is looking for.
@@ -46,6 +65,11 @@ pub enum Event {
     ScanResults(Target, Vec<Found>),
     GenState(String),
     GenStatus(GenStatus),
+    /// Outcome of one notification ("Desktop" or "Phone").
+    AlertSent {
+        target: &'static str,
+        result: Result<(), String>,
+    },
     Error(String),
 }
 
@@ -66,6 +90,7 @@ const SETTINGS_EVERY: u32 = 15;
 /// Starts the worker thread. `notify` is called after every event (used to wake the UI).
 pub fn spawn(
     events: std_mpsc::Sender<Event>,
+    monitor: Arc<Monitor>,
     notify: impl Fn() + Send + Sync + 'static,
 ) -> mpsc::UnboundedSender<Command> {
     let (tx, rx) = mpsc::unbounded_channel();
@@ -78,7 +103,8 @@ pub fn spawn(
                 .expect("tokio runtime");
             let out = Out {
                 tx: events,
-                notify: std::sync::Arc::new(notify),
+                notify: Arc::new(notify),
+                monitor,
             };
             rt.block_on(worker(rx, out));
         })
@@ -89,11 +115,15 @@ pub fn spawn(
 #[derive(Clone)]
 pub(crate) struct Out {
     tx: std_mpsc::Sender<Event>,
-    notify: std::sync::Arc<dyn Fn() + Send + Sync>,
+    notify: Arc<dyn Fn() + Send + Sync>,
+    monitor: Arc<Monitor>,
 }
 
 impl Out {
     pub(crate) fn send(&self, e: Event) {
+        for a in self.monitor.observe(&e) {
+            alerts::deliver(a, self.monitor.config(), self.clone());
+        }
         let _ = self.tx.send(e);
         (self.notify)();
     }
@@ -115,6 +145,9 @@ async fn worker(mut rx: mpsc::UnboundedReceiver<Command>, out: Out) {
                 }
                 None => out.send(Event::Error("Not connected".into())),
             },
+            Command::TestAlert => {
+                alerts::deliver(Alert::test(), out.monitor.config(), out.clone());
+            }
             Command::Demo => {
                 if let Some((h, _)) = conn.take() {
                     h.abort();
