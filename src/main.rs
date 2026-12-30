@@ -5,6 +5,8 @@
 //!   fossibot-desktop --debug    log raw Bluetooth frames to the terminal
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod alerts;
+mod alerts_ui;
 mod ble;
 mod demo;
 mod gen_ble;
@@ -15,6 +17,7 @@ mod tuya;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::mpsc as std_mpsc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -23,6 +26,7 @@ use eframe::egui::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedSender;
 
+use alerts::{AlertConfig, Monitor, Source};
 use ble::{Command, Event, Found, Target};
 use protocol::{self as p, Settings, Status, LIGHT_MODES};
 use tuya::GenStatus;
@@ -53,6 +57,7 @@ struct Config {
     /// Custom names chosen by the user, keyed by the device's Bluetooth address
     /// (a per-machine UUID on macOS).
     aliases: BTreeMap<String, String>,
+    alerts: AlertConfig,
 }
 
 fn alias_key(id: &str) -> String {
@@ -127,11 +132,17 @@ enum View {
     Devices,
     GenDashboard,
     GenSetup,
+    Alerts,
 }
 
 impl View {
-    fn is_generator(self) -> bool {
-        matches!(self, View::GenDashboard | View::GenSetup)
+    /// The main screen of the tab this view belongs to.
+    fn tab(self) -> View {
+        match self {
+            View::Dashboard | View::Devices => View::Dashboard,
+            View::GenDashboard | View::GenSetup => View::GenDashboard,
+            View::Alerts => View::Alerts,
+        }
     }
 }
 
@@ -162,6 +173,11 @@ struct App {
     gen_confirm_start: bool,
     /// Rename dialog: (device id, advertised name, text being edited).
     renaming: Option<(String, String, String)>,
+    monitor: Arc<Monitor>,
+    /// The alert settings last saved and handed to the monitor.
+    alerts_applied: AlertConfig,
+    /// Outcome of the latest notification per target.
+    alert_results: BTreeMap<&'static str, Result<(), String>>,
 }
 
 impl App {
@@ -175,8 +191,10 @@ impl App {
 
         let (etx, erx) = std_mpsc::channel();
         let ctx = cc.egui_ctx.clone();
-        let tx = ble::spawn(etx, move || ctx.request_repaint());
         let cfg = load_config();
+        let monitor = Arc::new(Monitor::default());
+        monitor.set_config(cfg.alerts.clone());
+        let tx = ble::spawn(etx, monitor.clone(), move || ctx.request_repaint());
 
         let mut app = Self {
             tx,
@@ -202,19 +220,20 @@ impl App {
             gen_show_key: false,
             gen_confirm_start: false,
             renaming: None,
+            monitor,
+            alerts_applied: cfg.alerts.clone(),
+            alert_results: BTreeMap::new(),
             cfg,
         };
         if demo {
-            app.gen_label = "Demo MXR4000GT".into();
-            let _ = app.tx.send(Command::GenDemo);
+            app.gen_start_demo();
         } else if app.cfg.gen_ready() {
             app.gen_label = app.gen_display_label();
             app.gen_connect();
             app.view = View::Dashboard;
         }
         if demo {
-            app.device_label = "Demo F2400".into();
-            let _ = app.tx.send(Command::Demo);
+            app.start_demo();
         } else if let Some(id) = app.cfg.id.clone() {
             let name = app.cfg.name.clone().unwrap_or_default();
             app.connect(id, name);
@@ -249,8 +268,27 @@ impl App {
         self.cfg.id = Some(id.clone());
         self.cfg.name = Some(name.clone());
         save_config(&self.cfg);
+        self.monitor.reset(Source::Battery);
+        self.monitor
+            .set_label(Source::Battery, &self.cfg.display_name(&id, &name));
         let _ = self.tx.send(Command::Connect { id, name });
         self.view = View::Dashboard;
+    }
+
+    fn start_demo(&mut self) {
+        self.device_label = "Demo F2400".into();
+        self.monitor.reset(Source::Battery);
+        self.monitor.set_label(Source::Battery, "Demo F2400");
+        let _ = self.tx.send(Command::Demo);
+    }
+
+    /// Saves changed alert settings and starts using them.
+    pub(crate) fn apply_alerts(&mut self) {
+        if self.cfg.alerts != self.alerts_applied {
+            self.alerts_applied = self.cfg.alerts.clone();
+            self.monitor.set_config(self.cfg.alerts.clone());
+            save_config(&self.cfg);
+        }
     }
 
     fn open_devices(&mut self) {
@@ -327,6 +365,9 @@ impl App {
                     }
                     self.gen_status = Some(s);
                 }
+                Event::AlertSent { target, result } => {
+                    self.alert_results.insert(target, result);
+                }
                 Event::Error(e) => {
                     self.scanning = false;
                     self.error = Some(e);
@@ -369,8 +410,14 @@ impl eframe::App for App {
                     View::Devices => self.devices(ui),
                     View::GenDashboard => self.gen_dashboard(ui),
                     View::GenSetup => self.gen_setup(ui),
+                    View::Alerts => self.alerts_view(ui),
                 }
             });
+
+        // Wait until a level being dragged is let go
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.apply_alerts();
+        }
 
         self.rename_window(&ctx);
 
@@ -404,9 +451,12 @@ impl App {
                     .color(TEXT),
             );
             ui.add_space(18.0);
-            let gen_tab = self.view.is_generator();
-            for (name, is_gen) in [("Power station", false), ("Generator", true)] {
-                let selected = gen_tab == is_gen;
+            for (name, home) in [
+                ("Power station", View::Dashboard),
+                ("Generator", View::GenDashboard),
+                ("Alerts", View::Alerts),
+            ] {
+                let selected = self.view.tab() == home;
                 let text =
                     RichText::new(name)
                         .size(15.0)
@@ -419,21 +469,22 @@ impl App {
                     })
                     .min_size(Vec2::new(120.0, 30.0));
                 if ui.add(b).clicked() && !selected {
-                    self.view = match (is_gen, self.cfg.gen_ready() || self.gen_status.is_some()) {
-                        (false, _) => View::Dashboard,
-                        (true, true) => View::GenDashboard,
-                        (true, false) => {
-                            self.gen_open_setup();
-                            View::GenSetup
-                        }
-                    };
+                    let gen_known = self.cfg.gen_ready() || self.gen_status.is_some();
+                    if home == View::GenDashboard && !gen_known {
+                        self.gen_open_setup();
+                    } else {
+                        self.view = home;
+                    }
                 }
+            }
+            if self.view == View::Alerts {
+                return;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (label, state) = match self.view {
                     View::Devices | View::GenSetup => ("Back", None),
                     View::Dashboard => ("Devices…", Some(self.conn_state.clone())),
-                    View::GenDashboard => ("Setup…", Some(self.gen_state.clone())),
+                    View::GenDashboard | View::Alerts => ("Setup…", Some(self.gen_state.clone())),
                 };
                 let btn = egui::Button::new(RichText::new(label).size(14.0))
                     .min_size(Vec2::new(90.0, 30.0));
@@ -442,7 +493,7 @@ impl App {
                         View::Devices => self.view = View::Dashboard,
                         View::GenSetup => self.view = View::GenDashboard,
                         View::Dashboard => self.open_devices(),
-                        View::GenDashboard => self.gen_open_setup(),
+                        View::GenDashboard | View::Alerts => self.gen_open_setup(),
                     }
                 }
                 if let Some(s) = state {
@@ -716,8 +767,7 @@ impl App {
             });
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                 if ui.link("No station handy? Try the demo").clicked() {
-                    self.device_label = "Demo F2400".into();
-                    let _ = self.tx.send(Command::Demo);
+                    self.start_demo();
                     self.view = View::Dashboard;
                 }
             });
@@ -827,9 +877,12 @@ impl App {
                 if self.cfg.id.as_deref() == Some(id.as_str()) {
                     let name = self.cfg.name.clone().unwrap_or_default();
                     self.device_label = self.station_label(&id, &name);
+                    self.monitor
+                        .set_label(Source::Battery, &self.cfg.display_name(&id, &name));
                 }
                 if self.cfg.gen_id.as_deref() == Some(id.as_str()) {
                     self.gen_label = self.gen_display_label();
+                    self.monitor.set_label(Source::Fuel, &self.gen_label);
                 }
             }
         }
@@ -968,6 +1021,8 @@ fn main() -> eframe::Result {
             log::LevelFilter::Info
         })
         .filter_module("btleplug", log::LevelFilter::Warn)
+        .filter_module("zbus", log::LevelFilter::Warn)
+        .filter_module("tracing", log::LevelFilter::Warn)
         .init();
 
     let options = eframe::NativeOptions {

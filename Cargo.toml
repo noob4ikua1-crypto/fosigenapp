@@ -21,8 +21,13 @@ cbc = "0.1"
 md-5 = "0.10"
 getrandom = "0.2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+ureq = { version = "3", features = ["json"] }
+notify-rust = "4.19.1"
 
 [profile.release]
 opt-level = 3
 lto = true
 strip = true
+
+[target."cfg(windows)".dependencies]
+winreg = "0.56.0"

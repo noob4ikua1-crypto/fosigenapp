@@ -27,6 +27,18 @@ Notes:
 - The generator accepts only **one** Bluetooth connection, so close the phone app while this app is connected.
 - The key is stored in plain text in the app's config file (see below). Treat that file like a password.
 
+## Alerts tab
+Get a notification when the battery or the generator's fuel **drops to** or **rises to** a level you choose. Add as many alerts as you like. New installs start with battery at 20% and fuel at 20%.
+
+- **This computer:** a normal desktop notification.
+- **Phone:** a push message through [ntfy](https://ntfy.sh), a free app for Android and iPhone that needs no account. Turn on *Phone*, install the ntfy app, and subscribe to the topic the Alerts tab shows. *Send a test* checks both.
+
+Notes:
+- Alerts are sent by this app, so it has to be open and connected to the device. Minimized is fine.
+- An alert is sent once, and again only after the level has moved at least 3% back.
+- Phone alerts contain the level and the device's name. They pass through the ntfy.sh server, and anyone who knows the topic can read them, so the app creates a random one. You can enter your own ntfy server instead.
+- If the push server can't be reached, the app retries for about 20 minutes.
+
 ## Build
 1. Install Rust from <https://rustup.rs> (on Windows, accept the prompt to install the Visual Studio C++ build tools).
 2. Linux only, install the Bluetooth and windowing headers:
@@ -58,9 +70,11 @@ macOS: the first time, allow Bluetooth access for Terminal (or whichever app lau
 | `src/tuya.rs` | Tuya Bluetooth protocol for the generator: AES-128-CBC encryption, login and session keys, fragmenting, datapoints. Unit-tested. |
 | `src/gen_ble.rs` | Generator session: login handshake, pairing, live datapoint reports, start/stop and ECO commands, keep-alive and auto-reconnect, plus a simulated generator. |
 | `src/gen_ui.rs` | Generator tab and setup screen. |
+| `src/alerts.rs` | Decides when a level was crossed and sends desktop and phone notifications. Unit-tested. |
+| `src/alerts_ui.rs` | Alerts tab. |
 | `src/main.rs` | The window (`egui`/`eframe`): battery ring, power readings, switches, sliders and device picker. |
 
-The station ID, generator settings and your custom device names are saved to your config folder (`%APPDATA%\fossibot-desktop\config.json` on Windows, `~/.config/fossibot-desktop/` on Linux, `~/Library/Application Support/fossibot-desktop/` on macOS).
+The station ID, generator settings, custom device names and alert settings are saved to your config folder (`%APPDATA%\fossibot-desktop\config.json` on Windows, `~/.config/fossibot-desktop/` on Linux, `~/Library/Application Support/fossibot-desktop/` on macOS).
 
 ## Credits
 - Power station protocol: [ESP-FBot](https://github.com/ylianst/esp-fbot) (MIT).

@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, RichText, Vec2};
 
+use crate::alerts::Source;
 use crate::ble::{Command, Target};
 use crate::tuya::{dp, Credentials, DpValue};
 use crate::{
@@ -42,8 +43,18 @@ impl App {
         };
         save_config(&self.cfg);
         self.gen_status = None;
+        self.monitor.reset(Source::Fuel);
+        self.monitor
+            .set_label(Source::Fuel, &self.gen_display_label());
         let _ = self.tx.send(Command::GenConnect { id, creds });
         self.view = View::GenDashboard;
+    }
+
+    pub(crate) fn gen_start_demo(&mut self) {
+        self.gen_label = "Demo MXR4000GT".into();
+        self.monitor.reset(Source::Fuel);
+        self.monitor.set_label(Source::Fuel, &self.gen_label);
+        let _ = self.tx.send(Command::GenDemo);
     }
 
     pub(crate) fn gen_open_setup(&mut self) {
@@ -388,8 +399,7 @@ impl App {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.link("No generator handy? Try the demo").clicked() {
-                        self.gen_label = "Demo MXR4000GT".into();
-                        let _ = self.tx.send(Command::GenDemo);
+                        self.gen_start_demo();
                         self.view = View::GenDashboard;
                     }
                 });
